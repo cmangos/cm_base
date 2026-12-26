@@ -96,6 +96,9 @@ struct Options
 // of the user never stop a program: a problem with them is said.
 [[nodiscard]] cm::expected<void, std::string> prepare(Options const& options);
 
+// The version of its tables; empty when it is not there, or cannot be read.
+[[nodiscard]] std::string schema_of(std::filesystem::path const& database, std::string const& version_table);
+
 // Where everything is, its versions and its problems: lines for people, and for those who help them. Nothing is changed.
 [[nodiscard]] std::string describe(Options const& options);
 

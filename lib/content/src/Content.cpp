@@ -661,6 +661,11 @@ cm::expected<void, std::string> prepare(Options const& options)
     return options.keep_rows ? preparation.run_rows() : preparation.run();
 }
 
+std::string schema_of(std::filesystem::path const& database, std::string const& version_table)
+{
+    return state_of(database, version_table).schema;
+}
+
 std::string describe(Options const& options)
 {
     auto complete = options;
