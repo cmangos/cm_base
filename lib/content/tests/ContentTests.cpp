@@ -743,6 +743,148 @@ BOOST_FIXTURE_TEST_CASE(what_is_said_to_help, Installed)
     BOOST_TEST(!fs::exists(database));
 }
 
+namespace
+{
+
+// Characters, whose tables change three times: v1, v2, v3, v4.
+std::string characters(int version, bool all_steps = true)
+{
+    cm::test::TempDir const dir{"cm_content_rows"};
+    {
+        Base base;
+        BOOST_REQUIRE(base.open(dir / "c.db", SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE));
+        std::string sql = "CREATE TABLE char_version (`required_v" + std::to_string(version) + "` INTEGER);";
+        if (version == 1)
+            sql += "CREATE TABLE hero (id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, name TEXT, gold INT, old_xp INT, junk TEXT);"
+                   "CREATE TABLE bag (hero INT, item INT, PRIMARY KEY (hero, item)); CREATE TABLE gone (x INT);";
+        else
+            sql += "CREATE TABLE hero (fishing INT NOT NULL DEFAULT 7, id INTEGER NOT NULL PRIMARY KEY AUTOINCREMENT, xp INT NOT NULL, name TEXT NOT NULL, gold INT, must INT NOT NULL);"
+                   "CREATE TABLE inventory (hero INT, item INT, PRIMARY KEY (hero, item)); CREATE TABLE realm (id INTEGER PRIMARY KEY, name TEXT);"
+                   "INSERT INTO realm VALUES (1, 'published');";
+        sql += "CREATE TABLE content_history (position INTEGER, action TEXT, tbl TEXT, name TEXT, new_name TEXT);"
+               "INSERT INTO content_history VALUES (1, 'version', '', 'v1', '');";
+        if (version >= 2 && all_steps)
+            sql += "INSERT INTO content_history VALUES (2, 'version', '', 'v2', ''), (3, 'rename_column', 'hero', 'old_xp', 'exp'), (4, 'rename_table', 'bag', '', 'inventory'),"
+                   "(5, 'version', '', 'v3', ''), (6, 'rename_column', 'hero', 'exp', 'xp'), (7, 'drop_column', 'hero', 'junk', ''), (8, 'drop_table', 'gone', '', '');";
+        if (version >= 4)
+            sql += "INSERT INTO content_history VALUES (9, 'version', '', 'v4', '');";
+        BOOST_REQUIRE_MESSAGE(base.execute(sql.c_str()), base.error());
+    }
+    return get(dir / "c.db");
+}
+
+struct Rows : Folder
+{
+    Server server;
+    Rows()
+    {
+        address = server.address();
+        database = dir / "characters.db";
+        server.publish("v1", "", "2026-01-01", characters(1));
+        server.publish("v4", "", "2026-02-01", characters(4));
+    }
+    std::string start(std::string const& schema)
+    {
+        said.clear();
+        asked.clear();
+        auto o = options(schema);
+        o.kind = "characters";
+        o.version_table = "char_version";
+        o.keep_rows = true;
+        auto const done = prepare(o);
+        return done ? "" : done.error();
+    }
+    void play()
+    {
+        BOOST_REQUIRE_EQUAL(start("v1"), "");
+        change("PRAGMA journal_mode = WAL; INSERT INTO hero VALUES (1, 'Ann', 5, 100, 'x'), (2, 'L''orc', NULL, NULL, NULL), (9, NULL, 7, 300, 'z');"
+               "DELETE FROM hero WHERE id = 9; INSERT INTO hero VALUES (3, 'Zoe', 7, 300, 'z'); INSERT INTO bag VALUES (1, 50), (1, 51), (3, 50); INSERT INTO gone VALUES (1)");
+    }
+};
+
+} // namespace
+
+BOOST_FIXTURE_TEST_CASE(rows_are_made_empty_then_left_alone, Rows)
+{
+    play();
+    auto const asked_before = server.asked();
+    BOOST_TEST(start("v1") == "");
+    BOOST_TEST(said.empty());
+    BOOST_TEST(server.asked() == asked_before); // no network at all
+    BOOST_TEST(value("SELECT count(*) FROM hero") == "3");
+}
+
+BOOST_FIXTURE_TEST_CASE(rows_follow_the_tables, Rows)
+{
+    play();
+    change("CREATE TABLE mine (a INT PRIMARY KEY, b TEXT); CREATE INDEX mine_b ON mine (b); INSERT INTO mine VALUES (1, 'kept'); ALTER TABLE hero ADD COLUMN note TEXT;"
+           "UPDATE hero SET note = 'hello' WHERE id = 1; CREATE TRIGGER t AFTER INSERT ON hero BEGIN UPDATE mine SET b = 'seen'; END");
+    BOOST_TEST(start("v4") == "");
+    BOOST_TEST(value("SELECT group_concat(id || name || ifnull(gold, '-') || xp || fishing || must) FROM (SELECT * FROM hero ORDER BY id)") == "1Ann510070,2L'orc-070,3Zoe730070");
+    BOOST_TEST(value("SELECT note FROM hero WHERE id = 1") == "hello");
+    BOOST_TEST(value("SELECT group_concat(hero || ':' || item) FROM (SELECT * FROM inventory ORDER BY 1, 2)") == "1:50,1:51,3:50");
+    BOOST_TEST(value("SELECT count(*) FROM sqlite_master WHERE name IN ('gone', 'bag')") == "0");
+    BOOST_TEST(value("SELECT b FROM mine") == "kept");
+    BOOST_TEST(value("SELECT count(*) FROM sqlite_master WHERE name IN ('mine_b', 't')") == "2");
+    BOOST_TEST(value("SELECT name FROM realm") == "published");
+    change("INSERT INTO hero (xp, name, must) VALUES (1, 'New', 1)");
+    BOOST_TEST(value("SELECT id FROM hero WHERE name = 'New'") == "10"); // 9 was used
+    BOOST_TEST(value("SELECT count(*) FROM hero", dir / "characters.before-v1.db") == "3");
+    BOOST_TEST(count(".new") + count(".ready") + count("-wal") + count(".zip") == 0);
+    BOOST_TEST(start("v4") == "");
+    BOOST_TEST(said.empty());
+}
+
+BOOST_FIXTURE_TEST_CASE(rows_that_cannot_follow, Rows)
+{
+    play();
+    BOOST_TEST(start("v4") == "");
+    auto const now = get(database);
+    BOOST_TEST(has(start("v1"), "later version")); // an older program
+    BOOST_TEST((get(database) == now));
+    server.publish("v4", "", "2026-02-01", characters(4, false)); // its steps are not told: two columns stay, nothing is lost
+    fs::remove(dir / "w-v4.zip");
+    fs::remove(database);
+    fs::rename(dir / "characters.before-v1.db", database);
+    BOOST_TEST(start("v4") == "");
+    BOOST_TEST(value("SELECT old_xp FROM hero WHERE id = 1") == "100");
+    BOOST_TEST(value("SELECT count(*) FROM bag") == "3");
+}
+
+BOOST_FIXTURE_TEST_CASE(rows_and_what_goes_wrong, Rows)
+{
+    play();
+    {
+        Base other; // a server that runs
+        BOOST_REQUIRE(other.open(database, SQLITE_OPEN_READWRITE));
+        BOOST_REQUIRE(other.text("SELECT name FROM hero").has_value());
+        BOOST_TEST(has(start("v4"), "another program uses it"));
+    }
+    fs::remove(dir / "w-v4.zip"); // it was downloaded
+    server.cut_after(100);
+    server.ranges(false);
+    BOOST_TEST(has(start("v4"), "was not updated"));
+    BOOST_TEST(value("SELECT count(*) FROM hero") == "3");
+    server.cut_after(0);
+    put(dir / "characters.db.new", "half");
+    put(dir / "characters.db.ready", characters(4)); // stopped before the old one was set aside: what is in it is old
+    BOOST_TEST(start("v4") == "");
+    BOOST_TEST(value("SELECT count(*) FROM hero") == "3");
+    fs::rename(database, dir / "characters.db.ready"); // stopped after it
+    BOOST_TEST(start("v4") == "");
+    BOOST_TEST(value("SELECT count(*) FROM hero") == "3");
+
+    fs::rename(database, dir / "elsewhere.db"); // lost: an empty one is not made without a question
+    BOOST_TEST(has(start("v4"), "an older one is"));
+    BOOST_TEST(!fs::exists(database));
+    answer = 1;
+    BOOST_TEST(start("v4") == "");
+    BOOST_TEST(value("SELECT count(*) FROM hero") == "0");
+    put(database, "damaged, and long enough to be read as a file");
+    BOOST_TEST(has(start("v4"), "cannot be used"));
+    BOOST_TEST(get(database) == "damaged, and long enough to be read as a file");
+}
+
 BOOST_FIXTURE_TEST_CASE(a_custom_database_that_cannot_be_used, Installed)
 {
     put(dir / "custom.db", std::string(5000, 'x'));

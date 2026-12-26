@@ -7,6 +7,11 @@
 //     if (!ready)
 //         return fail(ready.error());
 //
+// Or a database whose rows are precious, the characters for example: published empty, and only its tables. When they change, a new one is
+// made, everything is copied in it, and the old one is kept. It needs one more table in what is published, content_history (position,
+// action, tbl, name, new_name): the versions since the oldest one that can be updated, in order, `version` with its name; and what
+// a copy cannot guess, after the version that it changes: rename_table, drop_table, rename_column, drop_column.
+//
 // Two versions are in the table `db_version`, as the names of two columns: required_<schema>, which must be that of the program, and
 // content_<content>. What is published, at `address`, for each schema:
 //
@@ -61,6 +66,10 @@ struct Options
     std::filesystem::path database;
     std::string published_name; // tbc-world
     std::string schema;         // that the program needs, without required_
+    // The table that has the versions.
+    std::string version_table = "db_version";
+    // Its rows are kept, and it has no content: neither an update nor a change of the user is looked for.
+    bool keep_rows = false;
     // Where the files are published, http or https. Empty: nothing is ever downloaded.
     std::string address{};
     // What the database is for people, and the name of the folder of the changes: custom/world.

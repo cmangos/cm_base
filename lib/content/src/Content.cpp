@@ -4,6 +4,7 @@
 #include "Base.h"
 #include "Custom.h"
 #include "Download.h"
+#include "Transfer.h"
 #include "Zip.h"
 
 #include <algorithm>
@@ -65,7 +66,7 @@ void delete_file(fs::path const& file)
     fs::remove(file, ignored);
 }
 
-State state_of(fs::path const& database)
+State state_of(fs::path const& database, std::string const& version_table)
 {
     State state;
     state.there = is_there(database);
@@ -73,7 +74,7 @@ State state_of(fs::path const& database)
         return state;
     Base base;
     if (!base.open(database, SQLITE_OPEN_READWRITE)
-        || !base.run("PRAGMA table_info(db_version)", {}, [&](sqlite3_stmt* row) {
+        || !base.run("PRAGMA table_info(" + version_table + ")", {}, [&](sqlite3_stmt* row) {
                auto const name = text_of(row, 1);
                if (name.starts_with("required_"))
                    state.schema = name.substr(9);
@@ -107,6 +108,48 @@ public:
         m_ready = with(o.database, ".ready");
     }
 
+    // Of one whose rows are kept.
+    Result run_rows()
+    {
+        // The program was stopped during an update. Either the old one is still there, and this is done again; or it was already set aside.
+        if (is_there(m_ready) && !is_there(o.database))
+        {
+            if (auto done = move_file(m_ready, o.database); !done)
+                return done;
+        }
+        for (auto const& file : {m_ready, m_new, with(m_new, "-journal"), with(m_zip, ".part")})
+            delete_file(file);
+
+        auto const state = look(o.database);
+        if (!state.there)
+        {
+            if (auto done = check_name(); !done)
+                return done;
+            if (auto const kept = all_kept(); !kept.empty())
+            {
+                auto const answer = o.ask ? o.ask("There is no " + o.kind + " database, but older ones are kept beside it:\n\n  " + file() + "\n  " + utf8(kept.front().first)
+                                                      + "\n\nWas it moved, or renamed?\n\nWhat do you want to do?",
+                                                {"Stop here, and change nothing", "Begin again with an empty one"}, 0)
+                                          : std::nullopt;
+                if (answer != 1U)
+                    return cm::unexpected(file() + " is not there, but an older one is: " + utf8(kept.front().first) + ". Nothing was changed.");
+            }
+            info("There is no " + o.kind + " database in " + file() + " yet: it is about to be made.");
+            return install(state, false);
+        }
+        if (!state.error.empty())
+        {
+            auto const kept = all_kept();
+            return cm::unexpected(file() + " cannot be used: " + state.error + ". Nothing was changed." + (kept.empty() ? "" : " An older one is kept in " + utf8(kept.front().first) + "."));
+        }
+        if (state.schema == o.schema)
+            return {};
+        info("The " + o.kind + " database is about to be updated, from " + state.schema + " to " + o.schema + ".");
+        if (auto done = install(state, false); !done)
+            return cm::unexpected("The " + o.kind + " database was not updated: " + done.error() + " Nothing was changed in " + file() + ".");
+        return {};
+    }
+
     Result run()
     {
         // The program was stopped during a replacement. After its first steps, m_ready may be one that was kept: it is again.
@@ -116,7 +159,7 @@ public:
         delete_file(m_new);
         delete_file(with(m_zip, ".part"));
 
-        auto const state = state_of(o.database);
+        auto const state = look(o.database);
         if (o.action == Action::repair)
         {
             info("A clean " + o.kind + " is about to be installed.");
@@ -160,7 +203,7 @@ public:
             auto const bytes = fs::file_size(path, failure);
             return failure ? std::string{"?"} : megabytes(bytes);
         };
-        auto const state = state_of(o.database);
+        auto const state = look(o.database);
         add(o.kind, file() + (state.there ? " (" + size(o.database) + ")" : ": it does not exist, it is installed when the program starts"));
         add("needed", o.schema);
         if (state.there)
@@ -195,6 +238,17 @@ private:
     void info(std::string const& text) const { o.say(Level::info, text); }
     void problem(std::string const& text) const { o.say(Level::problem, text); }
 
+    [[nodiscard]] State look(fs::path const& database) const { return state_of(database, o.version_table); }
+
+    // The address of a server that was not written whole must not become the name of a file.
+    [[nodiscard]] Result check_name() const
+    {
+        auto const extension = o.database.extension();
+        if (extension != ".db" && extension != ".sqlite")
+            return cm::unexpected(file() + " does not exist. To have the " + o.kind + " installed there, give the file a name that ends with .db or .sqlite.");
+        return {};
+    }
+
     // What is said when nothing can be done here.
     [[nodiscard]] std::string advice(std::string_view action) const
     {
@@ -217,7 +271,7 @@ private:
         auto const folder = o.database.parent_path().empty() ? fs::path{"."} : o.database.parent_path();
         for (fs::directory_iterator one{folder, failure}, end; !failure && one != end; one.increment(failure))
             if (auto const& path = one->path(); utf8(path.stem()).starts_with(utf8(o.database.stem()) + ".before-") && path.extension() == o.database.extension())
-                found.emplace_back(o.database.parent_path() / path.filename(), state_of(path));
+                found.emplace_back(o.database.parent_path() / path.filename(), look(path));
         auto const age = [](auto const& one) {
             std::error_code ignored;
             return fs::last_write_time(one.first, ignored);
@@ -270,10 +324,8 @@ private:
     {
         if (!state.there)
         {
-            // The address of a server that was not written whole must not become the name of a file.
-            auto const extension = o.database.extension();
-            if (extension != ".db" && extension != ".sqlite")
-                return cm::unexpected(file() + " does not exist. To have the " + o.kind + " installed there, give the file a name that ends with .db or .sqlite.");
+            if (auto done = check_name(); !done)
+                return done;
             info("There is no " + o.kind + " in " + file() + " yet: it is about to be installed.");
         }
         else if (state.installed && state.error.empty())
@@ -349,7 +401,7 @@ private:
         auto const undone = has_undone_changes(o);
         if (!undone || !*undone)
             return; // an error is said by make_changes()
-        auto const state = state_of(o.database);
+        auto const state = look(o.database);
         if (!state.installed)
         {
             problem("A change that is not active any more is still in " + file() + ": this program did not install it, and cannot take it out." + (o.command.empty() ? "" : " To install a clean one:" + advice("repair")));
@@ -445,13 +497,14 @@ private:
         return cm::unexpected(error);
     }
 
-    // The database of the zip, verified, in m_ready.
-    Result unpack(std::string const& date, bool downloaded)
+    // The database of the zip, verified, in m_ready; with the rows of the old one when they are kept.
+    Result unpack(State const& old, std::string const& date, bool downloaded)
     {
         delete_file(m_new);
+        m_bad_zip = true;
         if (auto done = unzip_database(m_zip, m_new); !done)
             return done;
-        auto const state = state_of(m_new);
+        auto const state = look(m_new);
         auto const wrong = [&](std::string const& why) { return cm::unexpected("The database of " + utf8(m_zip) + " cannot be used: " + why + "."); };
         if (!state.error.empty())
             return wrong(state.error);
@@ -463,11 +516,24 @@ private:
                 return wrong(base.error());
             if (auto const check = base.text("PRAGMA quick_check(1)"); check != "ok")
                 return wrong(check.value_or(base.error()));
-            if (!base.execute("BEGIN; DROP TABLE IF EXISTS content_installed; DROP TABLE IF EXISTS custom_change_made;"
+            if (o.keep_rows)
+            {
+                if (!base.execute("PRAGMA journal_mode = DELETE"))
+                    return wrong(base.error());
+            }
+            else if (!base.execute("BEGIN; DROP TABLE IF EXISTS content_installed; DROP TABLE IF EXISTS custom_change_made;"
                               "CREATE TABLE content_installed (schema TEXT NOT NULL, content TEXT NOT NULL, date TEXT NOT NULL, downloaded INTEGER NOT NULL, offered TEXT NOT NULL DEFAULT '')")
                 || !base.run("INSERT INTO content_installed (schema, content, date, downloaded) VALUES (?, ?, ?, ?)", {state.schema, state.content, date, downloaded ? "1" : "0"})
                 || !base.execute("COMMIT; PRAGMA journal_mode = DELETE"))
                 return wrong(base.error());
+        }
+        if (o.keep_rows && old.there)
+        {
+            m_bad_zip = false; // another one would not be better
+            auto const rows = transfer(o.database, old.schema, m_new, o.version_table, [&](std::string const& text) { info(text); });
+            if (!rows)
+                return cm::unexpected(rows.error());
+            info("Everything was copied: " + std::to_string(*rows) + " rows.");
         }
         delete_file(m_ready);
         return move_file(m_new, m_ready);
@@ -487,8 +553,8 @@ private:
         if (!newest && is_there(m_zip))
         {
             info("Installing the " + o.kind + " of " + utf8(m_zip) + "...");
-            auto done = unpack(date, downloaded);
-            if (!done && o.address.empty())
+            auto done = unpack(old, date, downloaded);
+            if (!done && (o.address.empty() || !m_bad_zip))
                 return clean_up(done);
             if (!done)
                 problem(done.error() + " It is downloaded again.");
@@ -506,7 +572,7 @@ private:
                 return clean_up(cm::unexpected(published.error()));
             info("Installing the " + o.kind + "...");
             downloaded = true;
-            if (auto done = unpack(published->date, downloaded); !done)
+            if (auto done = unpack(old, published->date, downloaded); !done)
                 return clean_up(done);
         }
 
@@ -524,8 +590,12 @@ private:
         }
         if (old.installed && old.installed->downloaded && old.installed->schema != o.schema)
             delete_file(o.database.parent_path() / (o.published_name + "-" + old.installed->schema + ".zip"));
+        if (o.keep_rows && downloaded)
+            delete_file(m_zip); // it is not needed again
         info("The " + o.kind + " is installed: " + file() + ", version " + o.schema + ".");
-        if (!kept.empty())
+        if (o.keep_rows && !kept.empty())
+            info("The one of before is kept in " + utf8(kept) + ".");
+        else if (!kept.empty())
             info("The one that was there is kept in " + utf8(kept) + ": what was changed in it another way than by your files is only there."
                  + (o.command.empty() || old.schema != o.schema ? "" : " If something is wrong with the new one, this puts it back:" + advice("restore") + "."));
         return {};
@@ -577,6 +647,7 @@ private:
     std::string m_published;
     fs::path m_zip, m_new, m_ready;
     bool m_published_again = false;
+    bool m_bad_zip = false;
 };
 
 } // namespace
@@ -586,7 +657,8 @@ cm::expected<void, std::string> prepare(Options const& options)
     auto complete = options;
     if (!complete.say)
         complete.say = [](Level, std::string const&) {};
-    return Preparation{std::move(complete)}.run();
+    Preparation preparation{std::move(complete)};
+    return options.keep_rows ? preparation.run_rows() : preparation.run();
 }
 
 std::string describe(Options const& options)

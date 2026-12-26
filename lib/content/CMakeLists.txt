@@ -5,7 +5,7 @@ include("${PROJECT_SOURCE_DIR}/cmake/CmZlib.cmake")
 find_package(OpenSSL 3 REQUIRED GLOBAL)
 find_package(Threads REQUIRED)
 
-add_library(cm_content STATIC src/Base.cpp src/Content.cpp src/Custom.cpp src/Download.cpp src/Zip.cpp)
+add_library(cm_content STATIC src/Base.cpp src/Content.cpp src/Custom.cpp src/Download.cpp src/Transfer.cpp src/Zip.cpp)
 add_library(cm::content ALIAS cm_content)
 target_include_directories(cm_content PUBLIC include)
 target_compile_features(cm_content PUBLIC cxx_std_20)
