@@ -146,7 +146,11 @@ public:
             return {};
         info("The " + o.kind + " database is about to be updated, from " + state.schema + " to " + o.schema + ".");
         if (auto done = install(state, false); !done)
-            return cm::unexpected("The " + o.kind + " database was not updated: " + done.error() + " Nothing was changed in " + file() + ".");
+        {
+            auto const kept = newest_kept();
+            return cm::unexpected("The " + o.kind + " database was not updated: " + done.error() + " Nothing was changed in " + file() + "."
+                                  + (kept.empty() ? "" : " The one that this version used is kept in " + utf8(kept) + ", without what was done since."));
+        }
         return {};
     }
 
@@ -454,7 +458,10 @@ private:
         auto published = read_published(std::nullopt);
         if (!published)
             return cm::unexpected(published.error() + by_hand);
-        info("Downloading the " + o.kind + " " + published->content + ", of " + published->date + " (" + megabytes(published->size) + ")...");
+        if (o.keep_rows)
+            info("Downloading the tables...");
+        else
+            info("Downloading the " + o.kind + " " + published->content + ", of " + published->date + " (" + megabytes(published->size) + ")...");
 
         auto const part = with(m_zip, ".part");
         std::ofstream out{part, std::ios::binary | std::ios::trunc};
@@ -570,7 +577,8 @@ private:
             }
             if (!published)
                 return clean_up(cm::unexpected(published.error()));
-            info("Installing the " + o.kind + "...");
+            if (!o.keep_rows)
+                info("Installing the " + o.kind + "...");
             downloaded = true;
             if (auto done = unpack(old, published->date, downloaded); !done)
                 return clean_up(done);
@@ -592,9 +600,9 @@ private:
             delete_file(o.database.parent_path() / (o.published_name + "-" + old.installed->schema + ".zip"));
         if (o.keep_rows && downloaded)
             delete_file(m_zip); // it is not needed again
-        info("The " + o.kind + " is installed: " + file() + ", version " + o.schema + ".");
+        info("The " + o.kind + (o.keep_rows ? " database is ready: " : " is installed: ") + file() + ", version " + o.schema + ".");
         if (o.keep_rows && !kept.empty())
-            info("The one of before is kept in " + utf8(kept) + ".");
+            info("The one of before the update is kept in " + utf8(kept) + ".");
         else if (!kept.empty())
             info("The one that was there is kept in " + utf8(kept) + ": what was changed in it another way than by your files is only there."
                  + (o.command.empty() || old.schema != o.schema ? "" : " If something is wrong with the new one, this puts it back:" + advice("restore") + "."));

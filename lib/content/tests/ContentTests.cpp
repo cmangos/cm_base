@@ -841,6 +841,7 @@ BOOST_FIXTURE_TEST_CASE(rows_that_cannot_follow, Rows)
     BOOST_TEST(start("v4") == "");
     auto const now = get(database);
     BOOST_TEST(has(start("v1"), "later version")); // an older program
+    BOOST_TEST(has(start("v1"), "characters.before-v1.db, without"));
     BOOST_TEST((get(database) == now));
     server.publish("v4", "", "2026-02-01", characters(4, false)); // its steps are not told: two columns stay, nothing is lost
     fs::remove(dir / "w-v4.zip");
