@@ -45,7 +45,10 @@ struct Parsed
 [[nodiscard]] Entry const* find_entry(std::vector<Entry> const& entries, std::string_view name);
 Entry const* find_entry(std::vector<Entry> const&& entries, std::string_view name) = delete;
 
-// The lines that explain a setting in the comments of a documentation (Settings.h), four spaces before each.
+// The lines that explain a setting in the comments of a documentation (Settings.h), four spaces before each: those under its name,
+// else those just above it.
 [[nodiscard]] std::string explain(std::string_view documentation, std::string_view name);
+// The documentation has "# name = value": a setting that can be used, but that a new server does not have.
+[[nodiscard]] bool is_example(std::string_view documentation, std::string_view name);
 
 } // namespace cm::config

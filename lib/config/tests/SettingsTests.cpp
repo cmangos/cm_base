@@ -144,6 +144,20 @@ BOOST_AUTO_TEST_CASE(an_explanation)
     BOOST_TEST(explain(test_documentation, "Alone").empty());
     BOOST_TEST(explain(test_documentation, "").empty());
     BOOST_TEST(explain("#    Last", "Last").empty());
+
+    std::string_view const above = "########\n# A title\n########\n\n#\n# Two\n#   lines\nOne = 1\nTwo = 2\nThree = 3\n\n# Far\n\nFour = 4\n\nFive = 5\nSix = 6\n"
+                                   "# Seven = 7\n#Seven.1 = 7\n# with a = b\n# Eight\nEight = 8";
+    BOOST_TEST(explain(above, "one") == "    Two\n      lines\n");
+    BOOST_TEST(explain(above, "Three") == explain(above, "One"));
+    BOOST_TEST(explain(above, "Four") == "    Far\n");
+    BOOST_TEST(explain(above, "Five").empty());
+    BOOST_TEST(explain(above, "Six").empty());
+    BOOST_TEST(explain(above, "Seven").empty());
+    BOOST_TEST(explain(above, "Eight") == "    Seven = 7\n    Seven.1 = 7\n    with a = b\n    Eight\n");
+    BOOST_TEST(is_example(above, "seven"));
+    BOOST_TEST(is_example(above, "Seven.1"));
+    BOOST_TEST(!is_example(above, "with a"));
+    BOOST_TEST(!is_example(above, "Eight"));
 }
 
 BOOST_FIXTURE_TEST_CASE(a_file_is_copied_then_deleted, Place)

@@ -19,6 +19,8 @@
 //     #        Default: 8085
 //     Port = 8085
 //
+// The comment just above a setting explains it too. A setting in a comment, `# Port = 8085`, is known, but not set.
+//
 // Everything is kept in memory: find() does not read the disk. Any thread may call find() at any time; the other functions, one
 // at a time. Nothing here writes a log: a program may read its settings before it has one.
 #pragma once

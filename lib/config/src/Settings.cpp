@@ -109,7 +109,7 @@ std::string printable(std::string text)
 }
 
 // Makes the settings of a file usable, however old or damaged it is, and says what was wrong.
-std::vector<std::string> repair(Parsed& file, std::vector<Entry> const& known, std::string_view version_name)
+std::vector<std::string> repair(Parsed& file, std::vector<Entry> const& known, std::string_view documentation, std::string_view version_name)
 {
     std::vector<std::string> said;
     for (auto const& line : file.wrong)
@@ -123,6 +123,8 @@ std::vector<std::string> repair(Parsed& file, std::vector<Entry> const& known, s
             continue;
         }
         auto const* const documented_one = find_entry(known, entry.name);
+        if (documented_one == nullptr && is_example(documentation, entry.name))
+            continue;
         if (documented_one == nullptr)
             strangers += (strangers.empty() ? "" : ", ") + printable(entry.name);
         else if (!documented_one->quoted && is_number(documented_one->value) && lower(entry.name) != lower(version_name))
@@ -320,7 +322,7 @@ cm::expected<void, std::string> Settings::read()
                     return cm::unexpected(m_database.string() + " cannot be made: " + made.error() + ".");
         }
         else
-            m_report = repair(parsed, known, m_options.version_name);
+            m_report = repair(parsed, known, m_options.documentation, m_options.version_name);
         values->entries = std::move(parsed.entries);
     }
     if (from_file)
@@ -520,7 +522,7 @@ cm::expected<std::string, std::string> Settings::change(std::string_view name, s
     auto const written_name = entry != nullptr ? entry->name : std::string{name};
     if (auto const done = database::set(m_database, written_name, value); !done)
         return cm::unexpected(m_database.string() + " cannot be changed: " + done.error() + ".");
-    return written_name + " = " + std::string{value} + (entry != nullptr ? "" : "\nThis is not a known setting: check its name.");
+    return written_name + " = " + std::string{value} + (entry != nullptr || is_example(m_options.documentation, written_name) ? "" : "\nThis is not a known setting: check its name.");
 }
 
 fs::path Settings::find_copy() const

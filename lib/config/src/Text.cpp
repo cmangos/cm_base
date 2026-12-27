@@ -33,6 +33,53 @@ std::string_view title(std::string_view line)
     return start == std::string_view::npos || start > 7 || word.find_first_of(" \t#") != std::string_view::npos ? std::string_view{} : word;
 }
 
+// "Name = value", and "# Name = value" too: an example that is not used.
+std::string_view setting_name(std::string_view line)
+{
+    line = trim(line);
+    if (line.starts_with('#'))
+        line = trim(line.substr(1));
+    auto const equals = line.find('=');
+    auto const name = equals == std::string_view::npos ? std::string_view{} : trim(line.substr(0, equals));
+    return name.find_first_of(" \t#") == std::string_view::npos ? name : std::string_view{};
+}
+
+// The comment just above a setting, or above those that are together with it.
+std::string explain_above(std::string_view documentation, std::string_view wanted)
+{
+    std::vector<std::string_view> above;
+    bool found = false;
+    while (!found && !documentation.empty())
+    {
+        auto const line = next_line(documentation);
+        found = !line.starts_with('#') && lower(setting_name(line)) == wanted;
+        if (!found)
+            above.push_back(line);
+    }
+    if (!found)
+        return {};
+
+    if (!above.empty() && trim(above.back()).empty())
+        above.pop_back();
+    else
+        while (!above.empty() && !above.back().starts_with('#') && !setting_name(above.back()).empty())
+            above.pop_back();
+    auto first = above.size();
+    while (first > 0 && above[first - 1].starts_with('#') && !above[first - 1].starts_with("##"))
+        --first;
+    while (first < above.size() && trim(above[first].substr(1)).empty())
+        ++first;
+    std::string out;
+    for (; first < above.size(); ++first)
+    {
+        auto line = above[first].substr(1);
+        if (line.starts_with(' '))
+            line.remove_prefix(1);
+        out.append("    ").append(line).append("\n");
+    }
+    return out;
+}
+
 } // namespace
 
 std::string lower(std::string_view text)
@@ -121,6 +168,7 @@ std::string explain(std::string_view documentation, std::string_view name)
     if (name.empty())
         return {};
     auto const wanted = lower(name);
+    auto const whole = documentation;
     while (!documentation.empty() && lower(title(next_line(documentation))) != wanted)
         ;
     std::string out;
@@ -138,7 +186,16 @@ std::string explain(std::string_view documentation, std::string_view name)
         // Its own alignment is kept: a text begins at the ninth column
         out.append("    ").append(line.substr(std::min(line.find_first_not_of(' ', 1), std::size_t{9}))).append("\n");
     }
-    return out;
+    return out.empty() ? explain_above(whole, wanted) : out;
+}
+
+bool is_example(std::string_view documentation, std::string_view name)
+{
+    auto const wanted = lower(name);
+    while (!documentation.empty())
+        if (auto const line = next_line(documentation); line.starts_with('#') && lower(setting_name(line)) == wanted)
+            return true;
+    return false;
 }
 
 } // namespace cm::config
